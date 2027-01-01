@@ -385,10 +385,12 @@ function rank(priority: number | undefined): number {
 /**
  * The same provider with only the models that accept images, for reading
  * photos. A model whose support is unknown is left out; set `imageInput` on
- * it to keep it. With no such model the result is not `configured`.
+ * it to keep it. With no such model the result is not `configured`. It only
+ * filters: for Groq pass `models: GROQ_IMAGE_MODELS`, and filter providers
+ * before joining them with `providerChain`.
  */
 export function imageProvider(provider: AssistantProvider): AssistantProvider {
-  const models = provider.models.filter((entry) => entry.imageInput === true);
+  const models = provider.models.filter((entry) => (entry.imageInput ?? acceptsImages(entry.model)) === true);
   return { ...provider, models, configured: provider.configured && models.length > 0 };
 }
 
@@ -414,7 +416,8 @@ const ENV_PROVIDERS: readonly EnvProviderName[] = ['gemini', 'anthropic', 'groq'
  *
  * With `images: true` the result has only models that accept images (see
  * `imageProvider`), and Groq uses `GROQ_IMAGE_MODELS` instead of its chat
- * models. Use it for a feature that reads photos.
+ * models. Use it for a feature that reads photos. An `ASSISTANT_MODEL` that
+ * reads text only, or that the library does not know, is left out too.
  *
  * Pass `process.env` in Node or `Deno.env.toObject()` in Deno.
  */

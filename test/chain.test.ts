@@ -320,6 +320,8 @@ describe('models that accept images', () => {
   it('leaves out an unknown model unless the app says it accepts images', () => {
     const provider = groqProvider({ apiKey: 'k', models: ['new/model', { model: 'new/photo-model', imageInput: true }, { model: 'qwen/qwen3.8-27b', imageInput: false }] });
     expect(ids(imageProvider(provider))).toEqual(['new/photo-model']);
+    const { imageInput: _, ...plain } = geminiProvider({ apiKey: 'g', models: ['gemini-3.8-flash'] }).models[0]!;
+    expect(ids(imageProvider({ ...provider, models: [plain] }))).toEqual(['gemini-3.8-flash']);
   });
 
   it('sends the photo and the schema to Groq through the real SDK', async () => {

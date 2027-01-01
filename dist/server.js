@@ -301,7 +301,7 @@ function rank(priority) {
   return typeof priority === "number" && Number.isFinite(priority) ? priority : Number.POSITIVE_INFINITY;
 }
 function imageProvider(provider) {
-  const models = provider.models.filter((entry) => entry.imageInput === true);
+  const models = provider.models.filter((entry) => (entry.imageInput ?? acceptsImages(entry.model)) === true);
   return { ...provider, models, configured: provider.configured && models.length > 0 };
 }
 var ENV_PROVIDERS = ["gemini", "anthropic", "groq"];

@@ -147,7 +147,9 @@ const provider = providerFromEnv(process.env, { images: true });
 
 Groq then uses `GROQ_IMAGE_MODELS` (`qwen/qwen3.8-27b`, a preview model, 100 requests a day, 3 images a
 request), and every model that does not accept images is left out. `imageProvider(provider)` does the same
-filtering for a provider you built yourself. Each model carries `imageInput`; set it on a model the library
+filtering for a provider you built yourself (for Groq, pass `models: GROQ_IMAGE_MODELS`). An
+`ASSISTANT_MODEL` that reads text only or that the library does not know is left out too, so a Groq-only
+deployment with one has no photo model. Each model carries `imageInput`; set it on a model the library
 does not know. Test a model on your own photos before you rely on what it reads.
 
 You can pass your own chain: `models: [{ model: 'gemini-3.8-flash', dailyLimit: 50 }, 'gemini-2.5-flash']`.
