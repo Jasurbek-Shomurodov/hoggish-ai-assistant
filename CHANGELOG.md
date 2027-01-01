@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0
+
+Groq as a provider.
+
+- `groqProvider({ apiKey })` answers with Groq's production chat models: `openai/gpt-oss-120b`, then
+  `openai/gpt-oss-20b` (`GROQ_FREE_MODELS`, 100 requests a day each). Reasoning effort defaults to
+  `'low'` (`reasoning` option; `false` leaves Groq's default). New dependency: `@ai-sdk/groq`; a Deno
+  import map needs it too.
+- `providerFromEnv` reads `GROQ_API_KEY` and accepts `groq` in `ASSISTANT_PROVIDER`, alone or in a
+  priority list such as `gemini,groq`. Apps that do not name `groq` behave as before. In a list
+  `ASSISTANT_MODEL` does not apply to Groq.
+- The chain moves on when a model's tokens-per-minute allowance is smaller than the request (Groq's
+  413) and when Groq rejects a tool call its model wrote badly. Both used to end the answer with an
+  error. Neither puts the model in a cooldown, so other questions still reach it.
+- A 429 that says "try again in 7m12s" (Groq's wording) skips the model for that long, also when the
+  limit is a daily one, instead of for a minute or until the quota day resets.
+
 ## 0.4.0
 
 Latency fixes for the free Gemini chain.

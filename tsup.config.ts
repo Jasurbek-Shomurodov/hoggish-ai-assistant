@@ -6,7 +6,7 @@ const shared: Options = {
   dts: true,
   sourcemap: true,
   treeshake: true,
-  external: ['react', 'exceljs', 'zod', 'ai', '@ai-sdk/anthropic', '@ai-sdk/google'],
+  external: ['react', 'exceljs', 'zod', 'ai', '@ai-sdk/anthropic', '@ai-sdk/google', '@ai-sdk/groq'],
 };
 
 export default defineConfig([

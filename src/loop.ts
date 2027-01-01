@@ -9,7 +9,7 @@ import {
 } from 'ai';
 import { signConfirmation } from './confirm';
 import type { AssistantEvent } from './events';
-import { ChainExhaustedError, Cooldowns, ModelTimeoutError, fallbackReason, modelsToTry } from './fallback';
+import { ChainExhaustedError, Cooldowns, ModelTimeoutError, fallbackReason, isRequestRejection, modelsToTry, retryDelayMs } from './fallback';
 import { modelSettings, type AssistantProvider, type ChainModel } from './providers';
 import { nextQuotaReset, type RequestResult } from './quota';
 import type { ChatMessage, ConfirmedCall } from './request';
@@ -305,9 +305,14 @@ export async function runTurn(options: TurnOptions): Promise<void> {
       } catch (error) {
         if (signal.aborted) throw error;
         const reason = call.timedOut() && !roundText ? 'unavailable' : fallbackReason(error);
-        if (reason === null || roundText) throw error;
-        // A used-up daily quota stays used up until the quota day resets.
-        cooldowns.set(entry.model, reason, reason === 'daily' ? nextQuotaReset(new Date(), provider.quotaTimeZone).getTime() : undefined);
+        if (roundText || (reason === null && !isRequestRejection(error))) throw error;
+        if (reason !== null) {
+          // A used-up daily quota stays used up until the quota day resets,
+          // unless the provider says when to try again.
+          const delay = retryDelayMs(error);
+          const until = reason === 'daily' ? nextQuotaReset(new Date(), provider.quotaTimeZone).getTime() : delay === undefined ? undefined : Date.now() + delay;
+          cooldowns.set(entry.model, reason, until);
+        }
         if (reason === 'daily') {
           skip.add(entry.model);
           options.onModelRequest?.(entry.model, 'daily_limit');

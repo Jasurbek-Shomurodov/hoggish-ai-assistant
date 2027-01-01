@@ -31,7 +31,7 @@ interface ChainModel extends QuotaModel, ModelSettings {
 /**
  * Known context windows (tokens) by model id prefix. Longest prefix wins.
  * Gemini models take 1 048 576 tokens; the Claude 4.6+ and Claude 5 families
- * 1 000 000; earlier Claude models 200 000.
+ * 1 000 000; earlier Claude models 200 000. Groq's chat models take 131 072.
  */
 declare const CONTEXT_WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: number]>;
 /** Context window for a model id, ignoring a `name/` prefix; undefined when unknown. */
@@ -39,7 +39,7 @@ declare function contextWindowFor(model: string): number | undefined;
 /**
  * A configured provider: an ordered model chain (strongest first) plus call
  * settings. Build one with `geminiProvider`, `anthropicProvider`,
- * `customProvider` or `providerFromEnv`; switching providers is a config change.
+ * `groqProvider`, `customProvider` or `providerFromEnv`; switching providers is a config change.
  */
 interface AssistantProvider extends ModelSettings {
     name: string;
@@ -104,6 +104,37 @@ interface AnthropicProviderOptions {
     providerOptions?: ProviderOptions;
 }
 declare function anthropicProvider(options: AnthropicProviderOptions): AssistantProvider;
+/**
+ * Groq's production chat models, strongest first, with the requests-per-day
+ * limits Groq publishes. An account's own limits are on its Groq limits page;
+ * they belong to the organization, so a second key does not add quota.
+ */
+declare const GROQ_FREE_MODELS: readonly Required<QuotaModel>[];
+/** How much a Groq `gpt-oss` model reasons before answering. */
+type GroqReasoning = 'low' | 'medium' | 'high';
+/** Default reasoning effort for Groq: enough for tool choice, and easy on its tokens-per-minute limit. */
+declare const DEFAULT_GROQ_REASONING: GroqReasoning;
+interface GroqProviderOptions {
+    apiKey: string | undefined;
+    /**
+     * Model chain, strongest first. Defaults to `GROQ_FREE_MODELS`. For a paid
+     * tier pass plain model ids (no `dailyLimit`) to turn quota tracking off.
+     */
+    models?: readonly ModelInput[];
+    baseURL?: string;
+    quotaTimeZone?: string;
+    maxRetries?: number;
+    /** Groq counts this towards its tokens-per-minute limit, so it is unset by default. */
+    maxOutputTokens?: number;
+    providerOptions?: ProviderOptions;
+    /**
+     * Reasoning effort for the `gpt-oss` models. Default `'low'`; `false` leaves
+     * Groq's default. `providerOptions.groq.reasoningEffort` overrides this, and
+     * other models are left alone because their accepted values differ.
+     */
+    reasoning?: GroqReasoning | false;
+}
+declare function groqProvider(options: GroqProviderOptions): AssistantProvider;
 interface CustomProviderOptions {
     name: string;
     models: ChainModel[];
@@ -150,21 +181,25 @@ interface ProviderChainOptions {
  */
 declare function providerChain(links: ReadonlyArray<ChainLink | AssistantProvider>, options?: ProviderChainOptions): AssistantProvider;
 type EnvSource = Record<string, string | undefined>;
+/** Providers `providerFromEnv` can build. */
+type EnvProviderName = 'gemini' | 'anthropic' | 'groq';
 /**
  * Picks the provider from environment variables, so switching an app to a
  * paid tier is a deployment setting rather than a code change:
  *
- * - `ASSISTANT_PROVIDER`: `gemini` (default when `GEMINI_API_KEY` is set) or
- *   `anthropic`; or a comma-separated priority list such as
- *   `gemini,anthropic`, which builds a `providerChain` in that order
- * - `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`: server-only keys
- * - `ASSISTANT_MODEL`: optional single model id; for Gemini it replaces the
- *   free chain and turns quota tracking off (use it for a paid tier)
+ * - `ASSISTANT_PROVIDER`: `gemini` (default when `GEMINI_API_KEY` is set),
+ *   `anthropic` or `groq`; or a comma-separated priority list such as
+ *   `gemini,groq`, which builds a `providerChain` in that order
+ * - `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`: server-only keys
+ * - `ASSISTANT_MODEL`: optional single model id; for Gemini and Groq it
+ *   replaces the free chain and turns quota tracking off (use it for a paid
+ *   tier). In a priority list Groq ignores it and keeps its own chain, since
+ *   the id belongs to another provider
  *
  * Pass `process.env` in Node or `Deno.env.toObject()` in Deno.
  */
 declare function providerFromEnv(env: EnvSource, defaults?: {
-    provider?: 'gemini' | 'anthropic';
+    provider?: EnvProviderName;
 }): AssistantProvider;
 
 /** Throw from `authorize` (or other callbacks) to answer with a specific code. */
@@ -246,6 +281,8 @@ declare function createAssistantHandler<CTX>(options: AssistantHandlerOptions<CT
  * - `rate`: per-minute or other short-lived 429
  * - `missing`: the model id does not exist for this key (404)
  * - `unavailable`: provider overloaded or failing (500, 503, 529)
+ *
+ * `isRequestRejection` covers failures that are about one request instead.
  */
 type FallbackReason = 'daily' | 'rate' | 'missing' | 'unavailable';
 /**
@@ -345,5 +382,5 @@ interface ConfirmationPayload {
 declare function signConfirmation(secret: string, payload: ConfirmationPayload, now?: number): Promise<string>;
 declare function verifyConfirmation(secret: string, token: unknown, payload: ConfirmationPayload, now?: number): Promise<boolean>;
 
-export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
-export type { AnthropicProviderOptions, AssistantHandler, AssistantHandlerOptions, AssistantProvider, ChainLink, ChainModel, CustomProviderOptions, EnvSource, ErrorInfo, ErrorStage, FallbackReason, GeminiProviderOptions, GeminiThinking, ModelInput, ModelSettings, ProviderChainOptions, ProviderOptions, TurnOptions, UsageResponse };
+export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
+export type { AnthropicProviderOptions, AssistantHandler, AssistantHandlerOptions, AssistantProvider, ChainLink, ChainModel, CustomProviderOptions, EnvProviderName, EnvSource, ErrorInfo, ErrorStage, FallbackReason, GeminiProviderOptions, GeminiThinking, GroqProviderOptions, GroqReasoning, ModelInput, ModelSettings, ProviderChainOptions, ProviderOptions, TurnOptions, UsageResponse };

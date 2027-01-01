@@ -6,6 +6,8 @@ import { APICallError, RetryError } from 'ai';
  * - `rate`: per-minute or other short-lived 429
  * - `missing`: the model id does not exist for this key (404)
  * - `unavailable`: provider overloaded or failing (500, 503, 529)
+ *
+ * `isRequestRejection` covers failures that are about one request instead.
  */
 export type FallbackReason = 'daily' | 'rate' | 'missing' | 'unavailable';
 
@@ -54,10 +56,39 @@ function errorText(error: unknown): string {
   return parts.join('\n');
 }
 
+/** Groq's ways of saying its model wrote a broken tool call; inside a stream only the message survives, not the code. */
+const BAD_TOOL_CALL = /tool_use_failed|output_parse_failed|failed_generation|failed to call a function|invalid tool call generated|tool call validation failed|failed to parse tool call|parsing failed/i;
+
+/**
+ * True when a model turned down this one request although the model itself is
+ * fine: the request is larger than its tokens-per-minute allowance (Groq's
+ * 413), or the tool call it wrote could not be parsed. The next model should
+ * try, but the model must not cool down, or one question would block others.
+ */
+export function isRequestRejection(error: unknown): boolean {
+  const status = statusCode(error);
+  if (status === 413) return /tokens per (minute|day)|rate_limit_exceeded/i.test(errorText(error));
+  return status === 400 && BAD_TOOL_CALL.test(errorText(error));
+}
+
+/**
+ * How long a 429 says to wait, in ms, from Groq's "Please try again in
+ * 7m12.5s"; undefined when it does not say. Groq frees its limits gradually,
+ * the daily ones too, so this is shorter than waiting for a quota day to end.
+ */
+export function retryDelayMs(error: unknown): number | undefined {
+  if (statusCode(error) !== 429) return undefined;
+  const match = /try again in (?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s|(\d+(?:\.\d+)?)ms)?/i.exec(errorText(error));
+  if (!match) return undefined;
+  const [hours, minutes, seconds, millis] = match.slice(1).map((part) => Number(part ?? 0)) as [number, number, number, number];
+  const delay = Math.ceil(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
+  return delay > 0 ? delay : undefined;
+}
+
 export function fallbackReason(error: unknown): FallbackReason | null {
   if (error instanceof ModelTimeoutError) return 'unavailable';
   const status = statusCode(error);
-  if (status === 429) return isDailyQuotaError(errorText(error)) ? 'daily' : 'rate';
+  if (status === 429) return isDailyQuotaError(errorText(error)) && retryDelayMs(error) === undefined ? 'daily' : 'rate';
   if (status === 404) return 'missing';
   if (status === 500 || status === 502 || status === 503 || status === 504 || status === 529) return 'unavailable';
   return null;

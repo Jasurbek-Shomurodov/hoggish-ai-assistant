@@ -3,6 +3,7 @@ export { ASSISTANT_ERROR_CODES, DEFAULT_LIMITS, ERROR_STATUS, PACIFIC_TIME_ZONE,
 import { streamText, APICallError, tool, asSchema, RetryError } from 'ai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { createGroq } from '@ai-sdk/groq';
 
 // src/confirm.ts
 var CONFIRMATION_TTL_MS = 60 * 60 * 1e3;
@@ -86,10 +87,24 @@ function errorText(error) {
   if (APICallError.isInstance(root) && root.responseBody) parts.push(root.responseBody);
   return parts.join("\n");
 }
+var BAD_TOOL_CALL = /tool_use_failed|output_parse_failed|failed_generation|failed to call a function|invalid tool call generated|tool call validation failed|failed to parse tool call|parsing failed/i;
+function isRequestRejection(error) {
+  const status = statusCode(error);
+  if (status === 413) return /tokens per (minute|day)|rate_limit_exceeded/i.test(errorText(error));
+  return status === 400 && BAD_TOOL_CALL.test(errorText(error));
+}
+function retryDelayMs(error) {
+  if (statusCode(error) !== 429) return void 0;
+  const match = /try again in (?=\d)(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s|(\d+(?:\.\d+)?)ms)?/i.exec(errorText(error));
+  if (!match) return void 0;
+  const [hours, minutes, seconds, millis] = match.slice(1).map((part) => Number(part ?? 0));
+  const delay = Math.ceil(((hours * 60 + minutes) * 60 + seconds) * 1e3 + millis);
+  return delay > 0 ? delay : void 0;
+}
 function fallbackReason(error) {
   if (error instanceof ModelTimeoutError) return "unavailable";
   const status = statusCode(error);
-  if (status === 429) return isDailyQuotaError(errorText(error)) ? "daily" : "rate";
+  if (status === 429) return isDailyQuotaError(errorText(error)) && retryDelayMs(error) === void 0 ? "daily" : "rate";
   if (status === 404) return "missing";
   if (status === 500 || status === 502 || status === 503 || status === 504 || status === 529) return "unavailable";
   return null;
@@ -131,7 +146,9 @@ var CONTEXT_WINDOWS = [
   ["claude-opus-4-5", 2e5],
   ["claude-opus-4-1", 2e5],
   ["claude-3", 2e5],
-  ["claude-", 1e6]
+  ["claude-", 1e6],
+  ["gpt-oss-", 131072],
+  ["qwen3.8-27b", 131072]
 ];
 function contextWindowFor(model) {
   const id = model.slice(model.lastIndexOf("/") + 1);
@@ -209,6 +226,29 @@ function anthropicProvider(options) {
     cacheSystemPrompt: true
   };
 }
+var GROQ_FREE_MODELS = [
+  { model: "openai/gpt-oss-120b", dailyLimit: 100 },
+  { model: "openai/gpt-oss-20b", dailyLimit: 100 }
+];
+var DEFAULT_GROQ_REASONING = "low";
+function groqProvider(options) {
+  const groq = createGroq({ apiKey: options.apiKey ?? "", baseURL: options.baseURL });
+  const models = normalizeModels(options.models ?? GROQ_FREE_MODELS);
+  const reasoning = options.reasoning ?? DEFAULT_GROQ_REASONING;
+  return {
+    name: "groq",
+    configured: Boolean(options.apiKey),
+    models: models.map((entry) => withContextWindow({
+      ...entry,
+      languageModel: groq(entry.model),
+      providerOptions: reasoning !== false && entry.model.startsWith("openai/gpt-oss-") ? { ...options.providerOptions, groq: { reasoningEffort: reasoning, ...options.providerOptions?.groq } } : options.providerOptions
+    })),
+    quotaTimeZone: options.quotaTimeZone ?? "UTC",
+    maxRetries: options.maxRetries ?? (models.length > 1 ? 0 : 2),
+    maxOutputTokens: options.maxOutputTokens,
+    providerOptions: options.providerOptions
+  };
+}
 function customProvider(options) {
   return {
     name: options.name,
@@ -244,10 +284,15 @@ function providerChain(links, options = {}) {
 function rank(priority) {
   return typeof priority === "number" && Number.isFinite(priority) ? priority : Number.POSITIVE_INFINITY;
 }
+var ENV_PROVIDERS = ["gemini", "anthropic", "groq"];
 function providerFromEnv(env, defaults = {}) {
-  const requested = (env.ASSISTANT_PROVIDER ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => name === "gemini" || name === "anthropic");
+  const requested = (env.ASSISTANT_PROVIDER ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => ENV_PROVIDERS.includes(name));
   const model = env.ASSISTANT_MODEL?.trim() || void 0;
-  const build = (name) => name === "anthropic" ? anthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model }) : geminiProvider({ apiKey: env.GEMINI_API_KEY, models: model ? [model] : void 0 });
+  const build = (name) => {
+    if (name === "anthropic") return anthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model });
+    if (name === "groq") return groqProvider({ apiKey: env.GROQ_API_KEY, models: model && requested.length <= 1 ? [model] : void 0 });
+    return geminiProvider({ apiKey: env.GEMINI_API_KEY, models: model ? [model] : void 0 });
+  };
   if (requested.length > 1) return providerChain(requested.map(build));
   return build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? "gemini" : "anthropic"));
 }
@@ -493,8 +538,12 @@ ${part.text}` : part.text });
       } catch (error) {
         if (signal.aborted) throw error;
         const reason = call.timedOut() && !roundText ? "unavailable" : fallbackReason(error);
-        if (reason === null || roundText) throw error;
-        cooldowns.set(entry.model, reason, reason === "daily" ? nextQuotaReset(/* @__PURE__ */ new Date(), provider.quotaTimeZone).getTime() : void 0);
+        if (roundText || reason === null && !isRequestRejection(error)) throw error;
+        if (reason !== null) {
+          const delay = retryDelayMs(error);
+          const until = reason === "daily" ? nextQuotaReset(/* @__PURE__ */ new Date(), provider.quotaTimeZone).getTime() : delay === void 0 ? void 0 : Date.now() + delay;
+          cooldowns.set(entry.model, reason, until);
+        }
         if (reason === "daily") {
           skip.add(entry.model);
           options.onModelRequest?.(entry.model, "daily_limit");
@@ -777,6 +826,6 @@ function createAssistantHandler(options) {
   };
 }
 
-export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
+export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
 //# sourceMappingURL=server.js.map
 //# sourceMappingURL=server.js.map

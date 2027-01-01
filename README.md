@@ -1,7 +1,7 @@
 # hoggish-assistant
 
 A shared TypeScript library for adding an AI chat assistant to an app. It sits on top of the
-[Vercel AI SDK](https://ai-sdk.dev) (`ai`, `@ai-sdk/google`, `@ai-sdk/anthropic`) and adds the parts
+[Vercel AI SDK](https://ai-sdk.dev) (`ai`, `@ai-sdk/google`, `@ai-sdk/anthropic`, `@ai-sdk/groq`) and adds the parts
 the AI SDK leaves to you:
 
 - **Free-model fallback chain.** Models are tried strongest first. If one returns a per-day 429
@@ -33,7 +33,7 @@ prompt and API key. Give each app its own Google project so each gets its own fr
 ```json
 {
   "dependencies": {
-    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.4.0"
+    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.5.0"
   }
 }
 ```
@@ -66,7 +66,7 @@ Node built-ins.
 ## Providers: switching is a configuration change
 
 ```ts
-import { anthropicProvider, geminiProvider, providerFromEnv } from 'hoggish-assistant/server';
+import { anthropicProvider, geminiProvider, groqProvider, providerFromEnv } from 'hoggish-assistant/server';
 
 // Free Gemini chain with daily limits (the default):
 geminiProvider({ apiKey: process.env.GEMINI_API_KEY });
@@ -83,8 +83,12 @@ geminiProvider({ apiKey: process.env.GEMINI_API_KEY, thinking: 'minimal' });
 // Claude (defaults to claude-opus-5-5, with prompt caching on the system prompt):
 anthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-// Or choose from env: ASSISTANT_PROVIDER=gemini|anthropic, GEMINI_API_KEY, ANTHROPIC_API_KEY,
-// and optionally ASSISTANT_MODEL (one model id; for Gemini it replaces the free chain).
+// Groq: openai/gpt-oss-120b, then openai/gpt-oss-20b. Text only, no images.
+groqProvider({ apiKey: process.env.GROQ_API_KEY });
+
+// Or choose from env: ASSISTANT_PROVIDER=gemini|anthropic|groq, GEMINI_API_KEY, ANTHROPIC_API_KEY,
+// GROQ_API_KEY, and optionally ASSISTANT_MODEL (one model id; for Gemini and Groq it replaces the
+// free chain).
 providerFromEnv(process.env);
 ```
 
@@ -126,6 +130,12 @@ The default free Gemini chain, strongest first, with requests per day:
 | `gemini-3.1-flash-lite` |     500 |
 | `gemini-2.5-flash`      |      20 |
 | `gemini-2.5-flash-lite` |      20 |
+
+Groq's default chain is `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`, with 100 requests a day
+each. Groq also limits tokens: 8 000 a minute and 200 000 a day per model on its base limits, shared by
+the whole organization. A question whose prompt, tools and data are larger than the per-minute limit
+moves to the next model in the chain, so Groq works best as a backup: `ASSISTANT_PROVIDER=gemini,groq`.
+In a list, `ASSISTANT_MODEL` does not apply to Groq.
 
 You can pass your own chain: `models: [{ model: 'gemini-3.8-flash', dailyLimit: 50 }, 'gemini-2.5-flash']`.
 `customProvider({ name, models: [{ model, languageModel, dailyLimit? }] })` accepts any AI SDK
@@ -258,10 +268,11 @@ bare imports to npm:
 // supabase/functions/assistant/deno.json
 {
   "imports": {
-    "hoggish-assistant/": "https://cdn.jsdelivr.net/gh/Jasurbek-Shomurodov/hoggish-ai-assistant@v0.4.0/dist/",
+    "hoggish-assistant/": "https://cdn.jsdelivr.net/gh/Jasurbek-Shomurodov/hoggish-ai-assistant@v0.5.0/dist/",
     "ai": "npm:ai@^7.0.141",
     "@ai-sdk/google": "npm:@ai-sdk/google@^4.0.96",
     "@ai-sdk/anthropic": "npm:@ai-sdk/anthropic@^4.0.80",
+    "@ai-sdk/groq": "npm:@ai-sdk/groq@^4.0.61",
     "zod": "npm:zod@^4.1.8",
     "@supabase/supabase-js": "npm:@supabase/supabase-js@^2"
   }
@@ -407,7 +418,7 @@ two and a half for Cyrillic). Note that the hook also trims history to `maxHisto
 the number is mostly useful with small windows or very long messages.
 
 Context windows are attached to models by `contextWindowFor(modelId)`: 1 048 576 tokens for
-Gemini, 1 000 000 for the Claude 4.6+ and Claude 5 families, 200 000 for earlier Claude models.
+Gemini, 1 000 000 for the Claude 4.6+ and Claude 5 families, 200 000 for earlier Claude models, 131 072 for Groq's.
 Pass `contextWindow` on a model (`{ model, dailyLimit, contextWindow }` or on a `ChainModel`) to
 override it or to set it for a model the table does not know.
 

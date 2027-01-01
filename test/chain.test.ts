@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAssistantHandler } from '../src/handler';
-import { anthropicProvider, contextWindowFor, customProvider, geminiProvider, modelSettings, providerChain, providerFromEnv } from '../src/providers';
+import { anthropicProvider, contextWindowFor, customProvider, geminiProvider, groqProvider, modelSettings, providerChain, providerFromEnv } from '../src/providers';
 import { createMemoryQuotaStore, quotaDate } from '../src/quota';
 import { apiError, chatRequest, collect, dailyQuotaError, mockModel, textOf } from './helpers';
 
@@ -167,5 +167,120 @@ describe('context windows', () => {
     expect(custom.models.map((entry) => entry.contextWindow)).toEqual([200_000, undefined]);
     const chain = providerChain([geminiProvider({ apiKey: 'k' }), anthropicProvider({ apiKey: 'k' })]);
     expect(chain.models.at(-1)?.contextWindow).toBe(1_000_000);
+  });
+});
+
+describe('Groq', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('runs the gpt-oss chain at low reasoning effort with daily limits', () => {
+    const provider = groqProvider({ apiKey: 'k' });
+    expect(provider).toMatchObject({ name: 'groq', configured: true, maxRetries: 0, quotaTimeZone: 'UTC' });
+    expect(provider.models.map(({ model, dailyLimit, contextWindow }) => [model, dailyLimit, contextWindow])).toEqual([
+      ['openai/gpt-oss-120b', 100, 131_072],
+      ['openai/gpt-oss-20b', 100, 131_072],
+    ]);
+    expect(provider.models[0]!.providerOptions).toEqual({ groq: { reasoningEffort: 'low' } });
+    expect(groqProvider({ apiKey: undefined }).configured).toBe(false);
+  });
+
+  it('lets the caller set or drop the reasoning effort and leaves other models alone', () => {
+    const own = groqProvider({ apiKey: 'k', reasoning: 'medium', providerOptions: { groq: { reasoningEffort: 'high' } } });
+    expect(own.models[0]!.providerOptions).toEqual({ groq: { reasoningEffort: 'high' } });
+    expect(groqProvider({ apiKey: 'k', reasoning: false }).models[0]!.providerOptions).toBeUndefined();
+    expect(groqProvider({ apiKey: 'k', models: ['qwen/qwen3.8-27b'] }).models[0]!.providerOptions).toBeUndefined();
+  });
+
+  it('is picked from the environment, alone or in a list', () => {
+    expect(providerFromEnv({ ASSISTANT_PROVIDER: 'groq', GROQ_API_KEY: 'q' }).name).toBe('groq');
+    expect(providerFromEnv({ ASSISTANT_PROVIDER: 'groq', GROQ_API_KEY: 'q', ASSISTANT_MODEL: 'openai/gpt-oss-20b' }).models).toMatchObject([{ model: 'openai/gpt-oss-20b' }]);
+    const chain = providerFromEnv({ ASSISTANT_PROVIDER: 'gemini,groq', GEMINI_API_KEY: 'g', GROQ_API_KEY: 'q' });
+    expect(chain.name).toBe('gemini+groq');
+    expect(chain.models.slice(-2).map((model) => model.model)).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+  });
+
+  it('keeps its own models when ASSISTANT_MODEL names another provider\'s model', () => {
+    const chain = providerFromEnv({ ASSISTANT_PROVIDER: 'gemini,groq', GEMINI_API_KEY: 'g', GROQ_API_KEY: 'q', ASSISTANT_MODEL: 'gemini-3.8-flash' });
+    expect(chain.models.map((model) => model.model)).toEqual(['gemini-3.8-flash', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+  });
+
+  it('is left out when its key is missing and never chosen just because its key is set', () => {
+    expect(providerFromEnv({ ASSISTANT_PROVIDER: 'gemini,groq', GEMINI_API_KEY: 'g' }).name).toBe('gemini');
+    expect(providerFromEnv({ GEMINI_API_KEY: 'g', GROQ_API_KEY: 'q' }).name).toBe('gemini');
+  });
+
+  it('answers through the real SDK, moving past a request its first model finds too large', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.model === 'openai/gpt-oss-120b') {
+        return Response.json({ error: { message: 'Request too large on tokens per minute (TPM): Limit 8000, Requested 9500', type: 'tokens', code: 'rate_limit_exceeded' } }, { status: 413 });
+      }
+      const chunk = (delta: unknown, finish: string | null) => `data: ${JSON.stringify({ id: 'c1', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      return new Response(`${chunk({ role: 'assistant', content: 'Salom' }, null)}${chunk({}, 'stop')}data: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const events = await collect(await handlerFor(groqProvider({ apiKey: 'k' })).chat(chatRequest(question)));
+    expect(textOf(events)).toBe('Salom');
+    expect(events.find((event) => event.type === 'model')).toMatchObject({ model: 'openai/gpt-oss-20b', provider: 'groq' });
+    expect(bodies.map((body) => body.reasoning_effort)).toEqual(['low', 'low']);
+  });
+
+  it('moves to the next model when Groq reports a broken tool call inside the stream', async () => {
+    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+      const { model } = JSON.parse(String(init.body)) as { model: string };
+      const data = model === 'openai/gpt-oss-120b'
+        ? [{ error: { message: "Failed to call a function. Please adjust your prompt. See 'failed_generation' for more details.", type: 'invalid_request_error', code: 'tool_use_failed' } }]
+        : [{ id: 'c1', created: 1, model, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }];
+      return new Response(`${data.map((entry) => `data: ${JSON.stringify(entry)}\n\n`).join('')}data: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const events = await collect(await handlerFor(groqProvider({ apiKey: 'k' })).chat(chatRequest(question)));
+    expect(textOf(events)).toBe('ok');
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+  });
+
+  it('keeps answering small questions after one that was too large for every model', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+      calls += 1;
+      const text = String(init.body);
+      if (text.includes('huge')) return Response.json({ error: { message: 'Request too large on tokens per minute (TPM): Limit 8000, Requested 9500', type: 'tokens', code: 'rate_limit_exceeded' } }, { status: 413 });
+      const chunk = { id: 'c1', created: 1, model: 'm', choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] };
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const handler = handlerFor(groqProvider({ apiKey: 'k' }));
+    const large = await collect(await handler.chat(chatRequest({ messages: [{ role: 'user', content: 'huge' }] })));
+    expect(large.find((event) => event.type === 'error')).toMatchObject({ code: 'BUSY' });
+    expect(calls).toBe(2);
+    const small = await collect(await handler.chat(chatRequest(question)));
+    expect(textOf(small)).toBe('ok');
+    expect(small.find((event) => event.type === 'model')).toMatchObject({ model: 'openai/gpt-oss-120b' });
+  });
+
+  it('comes back to a model once the wait its daily limit named has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let limited = true;
+      const tried: string[] = [];
+      vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+        const { model } = JSON.parse(String(init.body)) as { model: string };
+        tried.push(model);
+        if (limited && model === 'openai/gpt-oss-120b') return Response.json({ error: { message: 'Rate limit reached on tokens per day (TPD): Limit 200000. Please try again in 5m0s.', type: 'tokens', code: 'rate_limit_exceeded' } }, { status: 429 });
+        const chunk = { id: 'c1', created: 1, model, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+      });
+      const handler = handlerFor(groqProvider({ apiKey: 'k' }));
+      const ask = async () => textOf(await collect(await handler.chat(chatRequest(question))));
+      const start = Date.now();
+      await ask();
+      limited = false;
+      vi.setSystemTime(start + 4 * 60_000);
+      await ask();
+      vi.setSystemTime(start + 6 * 60_000);
+      await ask();
+      expect(tried).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
