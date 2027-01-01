@@ -316,6 +316,19 @@ function providerFromEnv(env, defaults = {}) {
   const provider = requested.length > 1 ? providerChain(requested.map(build)) : build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? "gemini" : "anthropic"));
   return defaults.images ? imageProvider(provider) : provider;
 }
+function assistantModels(env, { task, paid = false }) {
+  if (task !== "chat" && task !== "photos") throw new TypeError("assistantModels: task must be 'chat' or 'photos'");
+  const photos = task === "photos";
+  const gemini = env.GEMINI_API_KEY?.trim();
+  const groq = env.GROQ_API_KEY?.trim();
+  const claude = env.ANTHROPIC_API_KEY?.trim();
+  const providers = [
+    geminiProvider({ apiKey: gemini }),
+    groqProvider({ apiKey: photos && true ? void 0 : groq, models: photos ? GROQ_IMAGE_MODELS : void 0 }),
+    anthropicProvider({ apiKey: paid || !gemini && !groq ? claude : void 0 })
+  ].map((provider) => photos ? imageProvider(provider) : provider).filter((provider) => provider.configured);
+  return providers.length === 1 ? providers[0] : providerChain(providers);
+}
 function defineTool(tool) {
   return tool;
 }
@@ -846,6 +859,6 @@ function createAssistantHandler(options) {
   };
 }
 
-export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, acceptsImages, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
+export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, acceptsImages, anthropicProvider, assistantModels, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
 //# sourceMappingURL=server.js.map
 //# sourceMappingURL=server.js.map

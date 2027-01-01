@@ -33,7 +33,7 @@ prompt and API key. Give each app its own Google project so each gets its own fr
 ```json
 {
   "dependencies": {
-    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.6.0"
+    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.7.0"
   }
 }
 ```
@@ -63,7 +63,28 @@ Peer dependencies:
 The core and server entries use only Web APIs (`fetch`, Web Crypto, `TextEncoder`, `btoa`) and no
 Node built-ins.
 
-## Providers: switching is a configuration change
+## Models: an app holds only its keys
+
+```ts
+import { assistantModels } from 'hoggish-assistant/server';
+
+const chat = assistantModels(process.env, { task: 'chat' });
+const photos = assistantModels(process.env, { task: 'photos' });
+```
+
+`assistantModels` reads `GEMINI_API_KEY`, `GROQ_API_KEY` and `ANTHROPIC_API_KEY` and nothing else. Setting
+a key means that service may be used with everything the app sends; a missing key leaves it out. Which
+models answer, and in what order, is decided in this library and changes with a release.
+
+| Task     | Order                                                                            |
+| -------- | -------------------------------------------------------------------------------- |
+| `chat`   | free Gemini, Groq                                                                |
+| `photos` | free Gemini. Groq is off for photos for now (`GROQ_READS_PHOTOS` in `src/providers.ts`) |
+
+Claude costs money. It answers only when `ANTHROPIC_API_KEY` is the only one of the three keys, or when the
+app passes `paid: true`; then it goes last. Without a usable key the handler answers `NOT_CONFIGURED`.
+
+## Choosing providers yourself
 
 ```ts
 import { anthropicProvider, geminiProvider, groqProvider, providerFromEnv } from 'hoggish-assistant/server';
@@ -185,7 +206,7 @@ language model, such as OpenAI, Bedrock or Vertex.
 // src/lib/assistant/handler.ts
 import 'server-only';
 import { z } from 'zod';
-import { AssistantError, createAssistantHandler, defineTool, providerFromEnv } from 'hoggish-assistant/server';
+import { AssistantError, assistantModels, createAssistantHandler, defineTool } from 'hoggish-assistant/server';
 import { createSupabaseQuotaStore } from 'hoggish-assistant/supabase';
 import { excelFile } from 'hoggish-assistant/excel';
 import { createServerClient } from '@/lib/supabase/server';
@@ -210,7 +231,7 @@ export const assistant = createAssistantHandler<Ctx>({
     if (!member) throw new AssistantError('FORBIDDEN');
     return { supabase, ...parsed.data };
   },
-  provider: providerFromEnv(process.env),
+  provider: assistantModels(process.env, { task: 'chat' }),
   system: 'You are the finance assistant for a game club. Answer from tool data only.',
   context: (ctx) => `Club ${ctx.clubId}. Answer in ${ctx.locale}. Today is ${new Date().toISOString().slice(0, 10)}.`,
   tools: (ctx) => ({
@@ -298,7 +319,7 @@ bare imports to npm:
 // supabase/functions/assistant/index.ts
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { createAssistantHandler, defineTool, providerFromEnv } from 'hoggish-assistant/server.js';
+import { assistantModels, createAssistantHandler, defineTool } from 'hoggish-assistant/server.js';
 import { createSupabaseQuotaStore } from 'hoggish-assistant/supabase.js';
 
 const env = Deno.env.toObject();
@@ -316,7 +337,7 @@ const assistant = createAssistantHandler({
     const { data: { user } } = await supabase.auth.getUser();
     return user ? { supabase, user } : null;
   },
-  provider: providerFromEnv(env),
+  provider: assistantModels(env, { task: 'chat' }),
   system: 'You are the assistant for a cafe POS.',
   tools: ({ supabase }) => ({
     todays_sales: defineTool({

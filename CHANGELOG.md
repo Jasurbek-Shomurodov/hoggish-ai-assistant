@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+The library chooses the models; an app holds only its API keys.
+
+- `assistantModels(env, { task: 'chat' | 'photos', paid? })` reads `GEMINI_API_KEY`, `GROQ_API_KEY` and
+  `ANTHROPIC_API_KEY` and nothing else, so no `ASSISTANT_PROVIDER` or `ASSISTANT_MODEL`. Chat is free
+  Gemini, then Groq; a missing key leaves that service out.
+- Claude costs money: it answers only when its key is the only one, or last with `paid: true`.
+- Photos use only models that accept images, and never Groq for now (`GROQ_READS_PHOTOS` in
+  `src/providers.ts`).
+- `providerFromEnv` is unchanged.
+
 ## 0.6.0
 
 Choosing models that can read photos.

@@ -82,7 +82,7 @@ export function acceptsImages(model: string): boolean | undefined {
 /**
  * A configured provider: an ordered model chain (strongest first) plus call
  * settings. Build one with `geminiProvider`, `anthropicProvider`,
- * `groqProvider`, `customProvider` or `providerFromEnv`; switching providers is a config change.
+ * `groqProvider` or `customProvider`, or let `assistantModels` choose from the keys an app has.
  */
 export interface AssistantProvider extends ModelSettings {
   name: string;
@@ -403,7 +403,8 @@ const ENV_PROVIDERS: readonly EnvProviderName[] = ['gemini', 'anthropic', 'groq'
 
 /**
  * Picks the provider from environment variables, so switching an app to a
- * paid tier is a deployment setting rather than a code change:
+ * paid tier is a deployment setting rather than a code change. An app that
+ * should hold only keys uses `assistantModels` instead.
  *
  * - `ASSISTANT_PROVIDER`: `gemini` (default when `GEMINI_API_KEY` is set),
  *   `anthropic` or `groq`; or a comma-separated priority list such as
@@ -436,4 +437,53 @@ export function providerFromEnv(env: EnvSource, defaults: { provider?: EnvProvid
     ? providerChain(requested.map(build))
     : build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? 'gemini' : 'anthropic'));
   return defaults.images ? imageProvider(provider) : provider;
+}
+
+/** What an app uses the models for. */
+export type AssistantTask = 'chat' | 'photos';
+
+/**
+ * The one switch for photos on Groq. Off: a Groq key is never used for the
+ * `photos` task. Groq's image model (`GROQ_IMAGE_MODELS`) is a preview model,
+ * and apps take money amounts from photos, so it stays off until that model
+ * has read a real set of them correctly.
+ */
+const GROQ_READS_PHOTOS = false;
+
+export interface AssistantModelsOptions {
+  task: AssistantTask;
+  /** Allows Claude, which costs money, behind the free models. Default false. */
+  paid?: boolean;
+}
+
+/**
+ * The models for a task, chosen here so that an app holds only its API keys.
+ * It reads `GEMINI_API_KEY`, `GROQ_API_KEY` and `ANTHROPIC_API_KEY` and nothing
+ * else: a key means the service may be used, a missing one leaves it out.
+ *
+ * - `chat`: free Gemini, then Groq.
+ * - `photos`: the same, with only models that accept images (see
+ *   `GROQ_READS_PHOTOS` for Groq).
+ * - Claude costs money, so it answers only when its key is the only one set,
+ *   or with `paid: true`, and then goes last. A key that the task cannot use
+ *   still counts: Groq's and Claude's keys alone give no photo model.
+ *
+ * Without a usable key the provider is not `configured`.
+ */
+export function assistantModels(env: EnvSource, { task, paid = false }: AssistantModelsOptions): AssistantProvider {
+  if (task !== 'chat' && task !== 'photos') throw new TypeError("assistantModels: task must be 'chat' or 'photos'");
+  const photos = task === 'photos';
+  const gemini = env.GEMINI_API_KEY?.trim();
+  const groq = env.GROQ_API_KEY?.trim();
+  const claude = env.ANTHROPIC_API_KEY?.trim();
+  // Filtered one by one, before they are joined, so that the retries and the
+  // quota day come from the providers that are really in the chain.
+  const providers = [
+    geminiProvider({ apiKey: gemini }),
+    groqProvider({ apiKey: photos && !GROQ_READS_PHOTOS ? undefined : groq, models: photos ? GROQ_IMAGE_MODELS : undefined }),
+    anthropicProvider({ apiKey: paid || (!gemini && !groq) ? claude : undefined }),
+  ]
+    .map((provider) => (photos ? imageProvider(provider) : provider))
+    .filter((provider) => provider.configured);
+  return providers.length === 1 ? providers[0]! : providerChain(providers);
 }

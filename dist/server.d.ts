@@ -46,7 +46,7 @@ declare function acceptsImages(model: string): boolean | undefined;
 /**
  * A configured provider: an ordered model chain (strongest first) plus call
  * settings. Build one with `geminiProvider`, `anthropicProvider`,
- * `groqProvider`, `customProvider` or `providerFromEnv`; switching providers is a config change.
+ * `groqProvider` or `customProvider`, or let `assistantModels` choose from the keys an app has.
  */
 interface AssistantProvider extends ModelSettings {
     name: string;
@@ -207,7 +207,8 @@ type EnvSource = Record<string, string | undefined>;
 type EnvProviderName = 'gemini' | 'anthropic' | 'groq';
 /**
  * Picks the provider from environment variables, so switching an app to a
- * paid tier is a deployment setting rather than a code change:
+ * paid tier is a deployment setting rather than a code change. An app that
+ * should hold only keys uses `assistantModels` instead.
  *
  * - `ASSISTANT_PROVIDER`: `gemini` (default when `GEMINI_API_KEY` is set),
  *   `anthropic` or `groq`; or a comma-separated priority list such as
@@ -229,6 +230,28 @@ declare function providerFromEnv(env: EnvSource, defaults?: {
     provider?: EnvProviderName;
     images?: boolean;
 }): AssistantProvider;
+/** What an app uses the models for. */
+type AssistantTask = 'chat' | 'photos';
+interface AssistantModelsOptions {
+    task: AssistantTask;
+    /** Allows Claude, which costs money, behind the free models. Default false. */
+    paid?: boolean;
+}
+/**
+ * The models for a task, chosen here so that an app holds only its API keys.
+ * It reads `GEMINI_API_KEY`, `GROQ_API_KEY` and `ANTHROPIC_API_KEY` and nothing
+ * else: a key means the service may be used, a missing one leaves it out.
+ *
+ * - `chat`: free Gemini, then Groq.
+ * - `photos`: the same, with only models that accept images (see
+ *   `GROQ_READS_PHOTOS` for Groq).
+ * - Claude costs money, so it answers only when its key is the only one set,
+ *   or with `paid: true`, and then goes last. A key that the task cannot use
+ *   still counts: Groq's and Claude's keys alone give no photo model.
+ *
+ * Without a usable key the provider is not `configured`.
+ */
+declare function assistantModels(env: EnvSource, { task, paid }: AssistantModelsOptions): AssistantProvider;
 
 /** Throw from `authorize` (or other callbacks) to answer with a specific code. */
 declare class AssistantError extends Error {
@@ -410,5 +433,5 @@ interface ConfirmationPayload {
 declare function signConfirmation(secret: string, payload: ConfirmationPayload, now?: number): Promise<string>;
 declare function verifyConfirmation(secret: string, token: unknown, payload: ConfirmationPayload, now?: number): Promise<boolean>;
 
-export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, acceptsImages, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
-export type { AnthropicProviderOptions, AssistantHandler, AssistantHandlerOptions, AssistantProvider, ChainLink, ChainModel, CustomProviderOptions, EnvProviderName, EnvSource, ErrorInfo, ErrorStage, FallbackReason, GeminiProviderOptions, GeminiThinking, GroqProviderOptions, GroqReasoning, ModelInput, ModelSettings, ProviderChainOptions, ProviderOptions, TurnOptions, UsageResponse };
+export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, acceptsImages, anthropicProvider, assistantModels, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
+export type { AnthropicProviderOptions, AssistantHandler, AssistantHandlerOptions, AssistantModelsOptions, AssistantProvider, AssistantTask, ChainLink, ChainModel, CustomProviderOptions, EnvProviderName, EnvSource, ErrorInfo, ErrorStage, FallbackReason, GeminiProviderOptions, GeminiThinking, GroqProviderOptions, GroqReasoning, ModelInput, ModelSettings, ProviderChainOptions, ProviderOptions, TurnOptions, UsageResponse };

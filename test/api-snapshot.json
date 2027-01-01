@@ -45,6 +45,7 @@
       "ToolError",
       "acceptsImages",
       "anthropicProvider",
+      "assistantModels",
       "contextWindowFor",
       "createAssistantHandler",
       "createMemoryQuotaStore",
