@@ -33,7 +33,7 @@ prompt and API key. Give each app its own Google project so each gets its own fr
 ```json
 {
   "dependencies": {
-    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.5.0"
+    "hoggish-assistant": "github:Jasurbek-Shomurodov/hoggish-ai-assistant#v0.6.0"
   }
 }
 ```
@@ -83,7 +83,7 @@ geminiProvider({ apiKey: process.env.GEMINI_API_KEY, thinking: 'minimal' });
 // Claude (defaults to claude-opus-5-5, with prompt caching on the system prompt):
 anthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-// Groq: openai/gpt-oss-120b, then openai/gpt-oss-20b. Text only, no images.
+// Groq: openai/gpt-oss-120b, then openai/gpt-oss-20b. Text only; for photos see below.
 groqProvider({ apiKey: process.env.GROQ_API_KEY });
 
 // Or choose from env: ASSISTANT_PROVIDER=gemini|anthropic|groq, GEMINI_API_KEY, ANTHROPIC_API_KEY,
@@ -136,6 +136,19 @@ each. Groq also limits tokens: 8 000 a minute and 200 000 a day per model on its
 the whole organization. A question whose prompt, tools and data are larger than the per-minute limit
 moves to the next model in the chain, so Groq works best as a backup: `ASSISTANT_PROVIDER=gemini,groq`.
 In a list, `ASSISTANT_MODEL` does not apply to Groq.
+
+### Photos
+
+Groq's chat models read text only, so a feature that sends images asks for models that accept them:
+
+```ts
+const provider = providerFromEnv(process.env, { images: true });
+```
+
+Groq then uses `GROQ_IMAGE_MODELS` (`qwen/qwen3.8-27b`, a preview model, 100 requests a day, 3 images a
+request), and every model that does not accept images is left out. `imageProvider(provider)` does the same
+filtering for a provider you built yourself. Each model carries `imageInput`; set it on a model the library
+does not know. Test a model on your own photos before you rely on what it reads.
 
 You can pass your own chain: `models: [{ model: 'gemini-3.8-flash', dailyLimit: 50 }, 'gemini-2.5-flash']`.
 `customProvider({ name, models: [{ model, languageModel, dailyLimit? }] })` accepts any AI SDK

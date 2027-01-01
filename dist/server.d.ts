@@ -27,6 +27,11 @@ interface ChainModel extends QuotaModel, ModelSettings {
      * browser uses it to estimate how many more messages fit.
      */
     contextWindow?: number;
+    /**
+     * Whether the model accepts images. Defaults to `acceptsImages(model)`;
+     * undefined means unknown, which `imageProvider` treats as no.
+     */
+    imageInput?: boolean;
 }
 /**
  * Known context windows (tokens) by model id prefix. Longest prefix wins.
@@ -36,6 +41,8 @@ interface ChainModel extends QuotaModel, ModelSettings {
 declare const CONTEXT_WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: number]>;
 /** Context window for a model id, ignoring a `name/` prefix; undefined when unknown. */
 declare function contextWindowFor(model: string): number | undefined;
+/** Whether a model id accepts images, ignoring a `name/` prefix; undefined when unknown. */
+declare function acceptsImages(model: string): boolean | undefined;
 /**
  * A configured provider: an ordered model chain (strongest first) plus call
  * settings. Build one with `geminiProvider`, `anthropicProvider`,
@@ -53,6 +60,7 @@ interface AssistantProvider extends ModelSettings {
 }
 type ModelInput = string | (QuotaModel & {
     contextWindow?: number;
+    imageInput?: boolean;
 });
 /**
  * Free-tier Gemini models, strongest first, with their requests-per-day
@@ -110,6 +118,12 @@ declare function anthropicProvider(options: AnthropicProviderOptions): Assistant
  * they belong to the organization, so a second key does not add quota.
  */
 declare const GROQ_FREE_MODELS: readonly Required<QuotaModel>[];
+/**
+ * Groq's model that accepts images (up to 3 a request, 2 048 tokens each),
+ * with its published requests-per-day limit. Groq calls it a preview model,
+ * which it may withdraw at short notice, so the chat chain does not use it.
+ */
+declare const GROQ_IMAGE_MODELS: readonly Required<QuotaModel>[];
 /** How much a Groq `gpt-oss` model reasons before answering. */
 type GroqReasoning = 'low' | 'medium' | 'high';
 /** Default reasoning effort for Groq: enough for tool choice, and easy on its tokens-per-minute limit. */
@@ -180,6 +194,12 @@ interface ProviderChainOptions {
  * the later ones are prefixed with the link's name (`backup/gemini-2.5-flash`).
  */
 declare function providerChain(links: ReadonlyArray<ChainLink | AssistantProvider>, options?: ProviderChainOptions): AssistantProvider;
+/**
+ * The same provider with only the models that accept images, for reading
+ * photos. A model whose support is unknown is left out; set `imageInput` on
+ * it to keep it. With no such model the result is not `configured`.
+ */
+declare function imageProvider(provider: AssistantProvider): AssistantProvider;
 type EnvSource = Record<string, string | undefined>;
 /** Providers `providerFromEnv` can build. */
 type EnvProviderName = 'gemini' | 'anthropic' | 'groq';
@@ -196,10 +216,15 @@ type EnvProviderName = 'gemini' | 'anthropic' | 'groq';
  *   tier). In a priority list Groq ignores it and keeps its own chain, since
  *   the id belongs to another provider
  *
+ * With `images: true` the result has only models that accept images (see
+ * `imageProvider`), and Groq uses `GROQ_IMAGE_MODELS` instead of its chat
+ * models. Use it for a feature that reads photos.
+ *
  * Pass `process.env` in Node or `Deno.env.toObject()` in Deno.
  */
 declare function providerFromEnv(env: EnvSource, defaults?: {
     provider?: EnvProviderName;
+    images?: boolean;
 }): AssistantProvider;
 
 /** Throw from `authorize` (or other callbacks) to answer with a specific code. */
@@ -382,5 +407,5 @@ interface ConfirmationPayload {
 declare function signConfirmation(secret: string, payload: ConfirmationPayload, now?: number): Promise<string>;
 declare function verifyConfirmation(secret: string, token: unknown, payload: ConfirmationPayload, now?: number): Promise<boolean>;
 
-export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
+export { AssistantError, AssistantErrorCode, AssistantEvent, AssistantTools, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, ChatMessage, ConfirmedCall, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelInfo, ModelTimeoutError, QuotaModel, QuotaStore, QuotaSummary, RequestLimits, RequestResult, acceptsImages, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, verifyConfirmation };
 export type { AnthropicProviderOptions, AssistantHandler, AssistantHandlerOptions, AssistantProvider, ChainLink, ChainModel, CustomProviderOptions, EnvProviderName, EnvSource, ErrorInfo, ErrorStage, FallbackReason, GeminiProviderOptions, GeminiThinking, GroqProviderOptions, GroqReasoning, ModelInput, ModelSettings, ProviderChainOptions, ProviderOptions, TurnOptions, UsageResponse };

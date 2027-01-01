@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+
+Choosing models that can read photos.
+
+- Every model says whether it accepts images (`imageInput`, filled in from `acceptsImages(model)`): Gemini,
+  Claude and Groq's `qwen/qwen3.8-27b` do, Groq's `gpt-oss` models do not.
+- `providerFromEnv(env, { images: true })` gives only models that accept images, with
+  `GROQ_IMAGE_MODELS` (`qwen/qwen3.8-27b`, a Groq preview model) for Groq. `imageProvider(provider)`
+  filters any other provider the same way.
+- Without `images` nothing changes: Groq's chat chain stays the two `gpt-oss` models.
+
 ## 0.5.0
 
 Groq as a provider.

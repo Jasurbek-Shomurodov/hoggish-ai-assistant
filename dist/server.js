@@ -150,13 +150,25 @@ var CONTEXT_WINDOWS = [
   ["gpt-oss-", 131072],
   ["qwen3.8-27b", 131072]
 ];
-function contextWindowFor(model) {
+var IMAGE_INPUT = [
+  ["gemini-", true],
+  ["claude-", true],
+  ["gpt-oss-", false],
+  ["qwen3.8-27b", true]
+];
+function byPrefix(table, model) {
   const id = model.slice(model.lastIndexOf("/") + 1);
   let best;
-  for (const entry of CONTEXT_WINDOWS) {
+  for (const entry of table) {
     if (id.startsWith(entry[0]) && (!best || entry[0].length > best[0].length)) best = entry;
   }
   return best?.[1];
+}
+function contextWindowFor(model) {
+  return byPrefix(CONTEXT_WINDOWS, model);
+}
+function acceptsImages(model) {
+  return byPrefix(IMAGE_INPUT, model);
 }
 function modelSettings(provider, model) {
   return {
@@ -178,9 +190,10 @@ var DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
 function normalizeModels(models) {
   return models.map((entry) => typeof entry === "string" ? { model: entry } : { ...entry });
 }
-function withContextWindow(entry) {
+function withModelFacts(entry) {
   const contextWindow = entry.contextWindow ?? contextWindowFor(entry.model);
-  return contextWindow ? { ...entry, contextWindow } : entry;
+  const imageInput = entry.imageInput ?? acceptsImages(entry.model);
+  return { ...entry, ...contextWindow ? { contextWindow } : {}, ...imageInput === void 0 ? {} : { imageInput } };
 }
 var DEFAULT_GEMINI_THINKING = "low";
 var GEMINI_THINKING_BUDGETS = { minimal: 0, low: 1024, medium: 8192, high: 24576 };
@@ -201,7 +214,7 @@ function geminiProvider(options) {
   return {
     name: "gemini",
     configured: Boolean(options.apiKey),
-    models: models.map((entry) => withContextWindow({
+    models: models.map((entry) => withModelFacts({
       ...entry,
       languageModel: google(entry.model),
       providerOptions: withGeminiThinking(entry.model, thinking, options.providerOptions)
@@ -218,7 +231,7 @@ function anthropicProvider(options) {
   return {
     name: "anthropic",
     configured: Boolean(options.apiKey),
-    models: ids.map((model) => withContextWindow({ model, languageModel: anthropic(model) })),
+    models: ids.map((model) => withModelFacts({ model, languageModel: anthropic(model) })),
     quotaTimeZone: PACIFIC_TIME_ZONE,
     maxRetries: options.maxRetries ?? 2,
     maxOutputTokens: options.maxOutputTokens ?? 16e3,
@@ -230,6 +243,9 @@ var GROQ_FREE_MODELS = [
   { model: "openai/gpt-oss-120b", dailyLimit: 100 },
   { model: "openai/gpt-oss-20b", dailyLimit: 100 }
 ];
+var GROQ_IMAGE_MODELS = [
+  { model: "qwen/qwen3.8-27b", dailyLimit: 100 }
+];
 var DEFAULT_GROQ_REASONING = "low";
 function groqProvider(options) {
   const groq = createGroq({ apiKey: options.apiKey ?? "", baseURL: options.baseURL });
@@ -238,7 +254,7 @@ function groqProvider(options) {
   return {
     name: "groq",
     configured: Boolean(options.apiKey),
-    models: models.map((entry) => withContextWindow({
+    models: models.map((entry) => withModelFacts({
       ...entry,
       languageModel: groq(entry.model),
       providerOptions: reasoning !== false && entry.model.startsWith("openai/gpt-oss-") ? { ...options.providerOptions, groq: { reasoningEffort: reasoning, ...options.providerOptions?.groq } } : options.providerOptions
@@ -253,7 +269,7 @@ function customProvider(options) {
   return {
     name: options.name,
     configured: options.configured ?? options.models.length > 0,
-    models: options.models.map(withContextWindow),
+    models: options.models.map(withModelFacts),
     quotaTimeZone: options.quotaTimeZone ?? PACIFIC_TIME_ZONE,
     maxRetries: options.maxRetries ?? (options.models.length > 1 ? 0 : 2),
     maxOutputTokens: options.maxOutputTokens,
@@ -284,17 +300,21 @@ function providerChain(links, options = {}) {
 function rank(priority) {
   return typeof priority === "number" && Number.isFinite(priority) ? priority : Number.POSITIVE_INFINITY;
 }
+function imageProvider(provider) {
+  const models = provider.models.filter((entry) => entry.imageInput === true);
+  return { ...provider, models, configured: provider.configured && models.length > 0 };
+}
 var ENV_PROVIDERS = ["gemini", "anthropic", "groq"];
 function providerFromEnv(env, defaults = {}) {
   const requested = (env.ASSISTANT_PROVIDER ?? "").split(",").map((name) => name.trim().toLowerCase()).filter((name) => ENV_PROVIDERS.includes(name));
   const model = env.ASSISTANT_MODEL?.trim() || void 0;
   const build = (name) => {
     if (name === "anthropic") return anthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model });
-    if (name === "groq") return groqProvider({ apiKey: env.GROQ_API_KEY, models: model && requested.length <= 1 ? [model] : void 0 });
+    if (name === "groq") return groqProvider({ apiKey: env.GROQ_API_KEY, models: model && requested.length <= 1 ? [model] : defaults.images ? GROQ_IMAGE_MODELS : void 0 });
     return geminiProvider({ apiKey: env.GEMINI_API_KEY, models: model ? [model] : void 0 });
   };
-  if (requested.length > 1) return providerChain(requested.map(build));
-  return build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? "gemini" : "anthropic"));
+  const provider = requested.length > 1 ? providerChain(requested.map(build)) : build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? "gemini" : "anthropic"));
+  return defaults.images ? imageProvider(provider) : provider;
 }
 function defineTool(tool) {
   return tool;
@@ -826,6 +846,6 @@ function createAssistantHandler(options) {
   };
 }
 
-export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
+export { AssistantError, CONFIRMATION_TTL_MS, CONTEXT_WINDOWS, COOLDOWN_MS, ChainExhaustedError, Cooldowns, DEFAULT_CLAUDE_MODEL, DEFAULT_GEMINI_THINKING, DEFAULT_GROQ_REASONING, FIRST_TOKEN_TIMEOUT_MS, FOREIGN_THOUGHT_SIGNATURE, GEMINI_FREE_MODELS, GROQ_FREE_MODELS, GROQ_IMAGE_MODELS, MAX_ROUNDS, ModelTimeoutError, ToolError, acceptsImages, anthropicProvider, contextWindowFor, createAssistantHandler, customProvider, defineTool, errorCode, fallbackReason, geminiProvider, geminiThinkingOptions, groqProvider, imageProvider, isDailyQuotaError, modelsToTry, providerChain, providerFromEnv, runTurn, signConfirmation, toBase64, verifyConfirmation };
 //# sourceMappingURL=server.js.map
 //# sourceMappingURL=server.js.map

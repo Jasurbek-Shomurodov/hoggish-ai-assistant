@@ -27,6 +27,11 @@ export interface ChainModel extends QuotaModel, ModelSettings {
    * browser uses it to estimate how many more messages fit.
    */
   contextWindow?: number;
+  /**
+   * Whether the model accepts images. Defaults to `acceptsImages(model)`;
+   * undefined means unknown, which `imageProvider` treats as no.
+   */
+  imageInput?: boolean;
 }
 
 /**
@@ -46,14 +51,32 @@ export const CONTEXT_WINDOWS: ReadonlyArray<readonly [prefix: string, tokens: nu
   ['qwen3.8-27b', 131_072],
 ];
 
-/** Context window for a model id, ignoring a `name/` prefix; undefined when unknown. */
-export function contextWindowFor(model: string): number | undefined {
+/** Whether models accept images, by model id prefix. */
+const IMAGE_INPUT: ReadonlyArray<readonly [prefix: string, images: boolean]> = [
+  ['gemini-', true],
+  ['claude-', true],
+  ['gpt-oss-', false],
+  ['qwen3.8-27b', true],
+];
+
+/** The value of the longest prefix that the model id starts with, ignoring a `name/` prefix of the id. */
+function byPrefix<T>(table: ReadonlyArray<readonly [prefix: string, value: T]>, model: string): T | undefined {
   const id = model.slice(model.lastIndexOf('/') + 1);
-  let best: readonly [string, number] | undefined;
-  for (const entry of CONTEXT_WINDOWS) {
+  let best: readonly [string, T] | undefined;
+  for (const entry of table) {
     if (id.startsWith(entry[0]) && (!best || entry[0].length > best[0].length)) best = entry;
   }
   return best?.[1];
+}
+
+/** Context window for a model id, ignoring a `name/` prefix; undefined when unknown. */
+export function contextWindowFor(model: string): number | undefined {
+  return byPrefix(CONTEXT_WINDOWS, model);
+}
+
+/** Whether a model id accepts images, ignoring a `name/` prefix; undefined when unknown. */
+export function acceptsImages(model: string): boolean | undefined {
+  return byPrefix(IMAGE_INPUT, model);
 }
 
 /**
@@ -81,7 +104,7 @@ export function modelSettings(provider: AssistantProvider, model: ChainModel): M
   };
 }
 
-export type ModelInput = string | (QuotaModel & { contextWindow?: number });
+export type ModelInput = string | (QuotaModel & { contextWindow?: number; imageInput?: boolean });
 
 /**
  * Free-tier Gemini models, strongest first, with their requests-per-day
@@ -99,13 +122,15 @@ export const GEMINI_FREE_MODELS: readonly Required<QuotaModel>[] = [
 
 export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
 
-function normalizeModels(models: readonly ModelInput[]): Array<QuotaModel & { contextWindow?: number }> {
+function normalizeModels(models: readonly ModelInput[]): Array<Exclude<ModelInput, string>> {
   return models.map((entry) => (typeof entry === 'string' ? { model: entry } : { ...entry }));
 }
 
-function withContextWindow<T extends { model: string; contextWindow?: number }>(entry: T): T {
+/** Fills in what is known about a model from its id; the caller's own values win. */
+function withModelFacts<T extends { model: string; contextWindow?: number; imageInput?: boolean }>(entry: T): T {
   const contextWindow = entry.contextWindow ?? contextWindowFor(entry.model);
-  return contextWindow ? { ...entry, contextWindow } : entry;
+  const imageInput = entry.imageInput ?? acceptsImages(entry.model);
+  return { ...entry, ...(contextWindow ? { contextWindow } : {}), ...(imageInput === undefined ? {} : { imageInput }) };
 }
 
 /** How much a Gemini model may think before answering. `'minimal'` turns thinking off where the model allows it. */
@@ -163,7 +188,7 @@ export function geminiProvider(options: GeminiProviderOptions): AssistantProvide
   return {
     name: 'gemini',
     configured: Boolean(options.apiKey),
-    models: models.map((entry) => withContextWindow({
+    models: models.map((entry) => withModelFacts({
       ...entry,
       languageModel: google(entry.model),
       providerOptions: withGeminiThinking(entry.model, thinking, options.providerOptions),
@@ -194,7 +219,7 @@ export function anthropicProvider(options: AnthropicProviderOptions): AssistantP
   return {
     name: 'anthropic',
     configured: Boolean(options.apiKey),
-    models: ids.map((model) => withContextWindow({ model, languageModel: anthropic(model) })),
+    models: ids.map((model) => withModelFacts({ model, languageModel: anthropic(model) })),
     quotaTimeZone: PACIFIC_TIME_ZONE,
     maxRetries: options.maxRetries ?? 2,
     maxOutputTokens: options.maxOutputTokens ?? 16_000,
@@ -211,6 +236,15 @@ export function anthropicProvider(options: AnthropicProviderOptions): AssistantP
 export const GROQ_FREE_MODELS: readonly Required<QuotaModel>[] = [
   { model: 'openai/gpt-oss-120b', dailyLimit: 100 },
   { model: 'openai/gpt-oss-20b', dailyLimit: 100 },
+];
+
+/**
+ * Groq's model that accepts images (up to 3 a request, 2 048 tokens each),
+ * with its published requests-per-day limit. Groq calls it a preview model,
+ * which it may withdraw at short notice, so the chat chain does not use it.
+ */
+export const GROQ_IMAGE_MODELS: readonly Required<QuotaModel>[] = [
+  { model: 'qwen/qwen3.8-27b', dailyLimit: 100 },
 ];
 
 /** How much a Groq `gpt-oss` model reasons before answering. */
@@ -247,7 +281,7 @@ export function groqProvider(options: GroqProviderOptions): AssistantProvider {
   return {
     name: 'groq',
     configured: Boolean(options.apiKey),
-    models: models.map((entry) => withContextWindow({
+    models: models.map((entry) => withModelFacts({
       ...entry,
       languageModel: groq(entry.model),
       providerOptions: reasoning !== false && entry.model.startsWith('openai/gpt-oss-')
@@ -277,7 +311,7 @@ export function customProvider(options: CustomProviderOptions): AssistantProvide
   return {
     name: options.name,
     configured: options.configured ?? options.models.length > 0,
-    models: options.models.map(withContextWindow),
+    models: options.models.map(withModelFacts),
     quotaTimeZone: options.quotaTimeZone ?? PACIFIC_TIME_ZONE,
     maxRetries: options.maxRetries ?? (options.models.length > 1 ? 0 : 2),
     maxOutputTokens: options.maxOutputTokens,
@@ -348,6 +382,16 @@ function rank(priority: number | undefined): number {
   return typeof priority === 'number' && Number.isFinite(priority) ? priority : Number.POSITIVE_INFINITY;
 }
 
+/**
+ * The same provider with only the models that accept images, for reading
+ * photos. A model whose support is unknown is left out; set `imageInput` on
+ * it to keep it. With no such model the result is not `configured`.
+ */
+export function imageProvider(provider: AssistantProvider): AssistantProvider {
+  const models = provider.models.filter((entry) => entry.imageInput === true);
+  return { ...provider, models, configured: provider.configured && models.length > 0 };
+}
+
 export type EnvSource = Record<string, string | undefined>;
 
 /** Providers `providerFromEnv` can build. */
@@ -368,9 +412,13 @@ const ENV_PROVIDERS: readonly EnvProviderName[] = ['gemini', 'anthropic', 'groq'
  *   tier). In a priority list Groq ignores it and keeps its own chain, since
  *   the id belongs to another provider
  *
+ * With `images: true` the result has only models that accept images (see
+ * `imageProvider`), and Groq uses `GROQ_IMAGE_MODELS` instead of its chat
+ * models. Use it for a feature that reads photos.
+ *
  * Pass `process.env` in Node or `Deno.env.toObject()` in Deno.
  */
-export function providerFromEnv(env: EnvSource, defaults: { provider?: EnvProviderName } = {}): AssistantProvider {
+export function providerFromEnv(env: EnvSource, defaults: { provider?: EnvProviderName; images?: boolean } = {}): AssistantProvider {
   const requested = (env.ASSISTANT_PROVIDER ?? '')
     .split(',')
     .map((name) => name.trim().toLowerCase())
@@ -378,9 +426,11 @@ export function providerFromEnv(env: EnvSource, defaults: { provider?: EnvProvid
   const model = env.ASSISTANT_MODEL?.trim() || undefined;
   const build = (name: EnvProviderName) => {
     if (name === 'anthropic') return anthropicProvider({ apiKey: env.ANTHROPIC_API_KEY, model });
-    if (name === 'groq') return groqProvider({ apiKey: env.GROQ_API_KEY, models: model && requested.length <= 1 ? [model] : undefined });
+    if (name === 'groq') return groqProvider({ apiKey: env.GROQ_API_KEY, models: model && requested.length <= 1 ? [model] : defaults.images ? GROQ_IMAGE_MODELS : undefined });
     return geminiProvider({ apiKey: env.GEMINI_API_KEY, models: model ? [model] : undefined });
   };
-  if (requested.length > 1) return providerChain(requested.map(build));
-  return build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? 'gemini' : 'anthropic'));
+  const provider = requested.length > 1
+    ? providerChain(requested.map(build))
+    : build(requested[0] ?? defaults.provider ?? (env.GEMINI_API_KEY ? 'gemini' : 'anthropic'));
+  return defaults.images ? imageProvider(provider) : provider;
 }

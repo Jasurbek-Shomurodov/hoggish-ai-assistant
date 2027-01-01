@@ -1,6 +1,8 @@
+import { generateText, Output } from 'ai';
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAssistantHandler } from '../src/handler';
-import { anthropicProvider, contextWindowFor, customProvider, geminiProvider, groqProvider, modelSettings, providerChain, providerFromEnv } from '../src/providers';
+import { GROQ_IMAGE_MODELS, acceptsImages, anthropicProvider, contextWindowFor, customProvider, geminiProvider, groqProvider, imageProvider, modelSettings, providerChain, providerFromEnv } from '../src/providers';
 import { createMemoryQuotaStore, quotaDate } from '../src/quota';
 import { apiError, chatRequest, collect, dailyQuotaError, mockModel, textOf } from './helpers';
 
@@ -282,5 +284,58 @@ describe('Groq', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('models that accept images', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const ids = (provider: { models: Array<{ model: string }> }) => provider.models.map((entry) => entry.model);
+  const both = { ASSISTANT_PROVIDER: 'gemini,groq', GEMINI_API_KEY: 'g', GROQ_API_KEY: 'q' };
+
+  it('knows which models do', () => {
+    expect(['gemini-3.5-flash-lite', 'backup/gemini-2.5-flash', 'claude-opus-5-5', 'qwen/qwen3.8-27b'].map(acceptsImages)).toEqual([true, true, true, true]);
+    expect(['openai/gpt-oss-120b', 'openai/gpt-oss-20b'].map(acceptsImages)).toEqual([false, false]);
+    expect(acceptsImages('llama-3.3-70b-versatile')).toBeUndefined();
+  });
+
+  it('keeps the chat chain as it was unless photos are asked for', () => {
+    const chat = ids(providerFromEnv(both));
+    expect(chat.slice(-2)).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    expect(chat).not.toContain('qwen/qwen3.8-27b');
+  });
+
+  it('swaps in the Groq photo model and leaves the text-only ones out', () => {
+    const photos = providerFromEnv(both, { images: true });
+    expect(ids(photos)).toEqual([...ids(geminiProvider({ apiKey: 'g' })), 'qwen/qwen3.8-27b']);
+    expect(photos.models.at(-1)).toMatchObject({ provider: 'groq', dailyLimit: 100, imageInput: true });
+    expect(ids(providerFromEnv({ GEMINI_API_KEY: 'g' }, { images: true }))).toEqual(ids(geminiProvider({ apiKey: 'g' })));
+    expect(ids(providerFromEnv({ ...both, ASSISTANT_MODEL: 'gemini-3.8-flash' }, { images: true }))).toEqual(['gemini-3.8-flash', 'qwen/qwen3.8-27b']);
+  });
+
+  it('is not configured when the chosen model reads text only or the key is missing', () => {
+    expect(providerFromEnv({ ASSISTANT_PROVIDER: 'groq', GROQ_API_KEY: 'q', ASSISTANT_MODEL: 'openai/gpt-oss-20b' }, { images: true })).toMatchObject({ configured: false, models: [] });
+    expect(providerFromEnv({ ASSISTANT_PROVIDER: 'groq' }, { images: true }).configured).toBe(false);
+  });
+
+  it('leaves out an unknown model unless the app says it accepts images', () => {
+    const provider = groqProvider({ apiKey: 'k', models: ['new/model', { model: 'new/photo-model', imageInput: true }, { model: 'qwen/qwen3.8-27b', imageInput: false }] });
+    expect(ids(imageProvider(provider))).toEqual(['new/photo-model']);
+  });
+
+  it('sends the photo and the schema to Groq through the real SDK', async () => {
+    let sent: { model: string; messages: Array<{ content: unknown }>; response_format?: { type: string } } | undefined;
+    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+      sent = JSON.parse(String(init.body));
+      return Response.json({ id: 'c1', created: 1, model: 'qwen/qwen3.8-27b', choices: [{ index: 0, message: { role: 'assistant', content: '{"card":185000}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    });
+    const [entry] = imageProvider(groqProvider({ apiKey: 'k', models: GROQ_IMAGE_MODELS })).models;
+    const result = await generateText({
+      model: entry!.languageModel,
+      output: Output.object({ schema: z.object({ card: z.number() }) }),
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Read it' }, { type: 'file', data: new Uint8Array([255, 216, 255]), mediaType: 'image/jpeg' }] }],
+    });
+    expect(result.output).toEqual({ card: 185_000 });
+    expect(sent).toMatchObject({ model: 'qwen/qwen3.8-27b', response_format: { type: 'json_schema' } });
+    expect(JSON.stringify(sent!.messages)).toContain('data:image/jpeg;base64,/9j/');
   });
 });
